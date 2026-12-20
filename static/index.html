@@ -26,9 +26,10 @@ button.del:hover{background:#e00}
 <input id="pairName" placeholder="TV name" value="MyTV">
 <button onclick="pair()">Pair</button>
 <pre id="pairOut"></pre>
+<p class="hint">A new 6-digit token is generated. It contains only digits 0,4,5,6,7,8,9 (no 1, 2, or 3).</p>
 
 <h3>2. Login token</h3>
-<input id="tok" placeholder="Paste pairing token here" style="width:340px">
+<input id="tok" placeholder="6-digit token (e.g. 408567)" style="width:340px" maxlength="6">
 <button onclick="login()">Use</button>
 <span id="authState"></span>
 
@@ -56,7 +57,8 @@ button.del:hover{background:#e00}
 <pre id="cmdOut"></pre>
 
 <p class="hint">Note: Render free tier wipes DB + staging every ~15 min of inactivity.
-Videos already on the TV keep working; re-upload for server copies.</p>
+Videos already on the TV keep working; re-upload for server copies.
+If you see "Token invalid", the server was restarted — re-pair the TV and paste the new 6-digit token above.</p>
 
 <script>
 let token = localStorage.getItem('stoken') || '';
@@ -68,8 +70,14 @@ function hdrsJson() {
 }
 function login() {
   token = tok.value.trim();
+  if (token && !/^[0456789]{6}$/.test(token)) {
+    authState.textContent = '⚠ Invalid format — must be 6 digits (no 1, 2, 3)';
+    authState.style.color = '#c00';
+    return;
+  }
   localStorage.setItem('stoken', token);
   authState.textContent = token ? '✓ Token set' : 'No token';
+  authState.style.color = '#0a5';
 }
 login();
 
@@ -81,14 +89,38 @@ async function pair() {
   const d = await r.json();
   pairOut.textContent = JSON.stringify(d, null, 2);
   document.getElementById('devId').value = d.device_id;
-  tok.value = d.token; login();
+  tok.value = d.token;
+  login();
 }
 
-// ============ UPLOAD (with live progress + timeout fix) ============
+// ============ UPLOAD (pre-flight token check + live progress) ============
 function upload() {
   if (!file.files[0]) return alert('Choose a file');
   if (!token) return alert('Set token first');
   const f = file.files[0];
+
+  upOut.textContent = 'Checking token…';
+  fetch('/api/v1/whoami', { headers: hdrs() })
+    .then(function (r) {
+      if (r.ok) return r.json();
+      if (r.status === 401) throw new Error('TOKEN_INVALID');
+      throw new Error('HTTP ' + r.status);
+    })
+    .then(function (info) {
+      upOut.textContent = 'Token OK (device "' + info.name + '"). Uploading…';
+      doUpload(f);
+    })
+    .catch(function (e) {
+      if (e.message === 'TOKEN_INVALID') {
+        upOut.textContent = '⚠ Token is invalid — server was restarted. ' +
+          'Re-pair: TV → Settings → Pair This TV → copy 6-digit token → paste in section 2 above.';
+      } else {
+        upOut.textContent = 'Token check failed: ' + e.message;
+      }
+    });
+}
+
+function doUpload(f) {
   const fd = new FormData();
   fd.append('file', f);
   fd.append('title', ftitle.value || f.name);
@@ -96,7 +128,6 @@ function upload() {
   const xhr = new XMLHttpRequest();
   xhr.open('POST', '/api/v1/content/upload');
   xhr.setRequestHeader('Authorization', 'Bearer ' + token);
-  upOut.textContent = 'Starting upload…';
 
   xhr.upload.onprogress = function (e) {
     if (e.lengthComputable) {
@@ -104,28 +135,26 @@ function upload() {
       upOut.textContent = 'Uploading: ' + pct + '%  (' +
         (e.loaded / 1048576).toFixed(1) + ' / ' +
         (e.total / 1048576).toFixed(1) + ' MB)';
-    } else {
-      upOut.textContent = 'Uploading: ' + (e.loaded / 1048576).toFixed(1) + ' MB sent';
     }
-  };
-
-  xhr.upload.onerror = function () {
-    upOut.textContent = 'Upload failed (network). Check internet and try smaller file.';
   };
 
   xhr.onload = function () {
     if (xhr.status >= 200 && xhr.status < 300) {
       upOut.textContent = 'Uploaded ✓';
       loadLibrary();
+    } else if (xhr.status === 401) {
+      upOut.textContent = '⚠ Token invalid — re-pair TV and paste the new 6-digit token.';
+    } else if (xhr.status === 413) {
+      upOut.textContent = '⚠ File too large (max 500 MB)';
     } else {
-      upOut.textContent = 'Failed: HTTP ' + xhr.status + ' — ' + xhr.responseText.slice(0, 200);
+      upOut.textContent = 'Failed: HTTP ' + xhr.status + ' — ' +
+        xhr.responseText.slice(0, 200);
     }
   };
 
   xhr.onerror = function () {
     upOut.textContent = 'Failed: network error (server down or connection dropped)';
   };
-
   xhr.ontimeout = function () {
     upOut.textContent = 'Failed: timed out. Try a smaller file or check internet speed.';
   };
@@ -134,11 +163,34 @@ function upload() {
   xhr.send(fd);
 }
 
-// ============ SECRET UPLOAD (with live progress + timeout fix) ============
+// ============ SECRET UPLOAD ============
 function uploadSecret() {
   if (!sfile.files[0]) return alert('Choose a file');
   if (!token) return alert('Set token first');
   const f = sfile.files[0];
+
+  supOut.textContent = 'Checking token…';
+  fetch('/api/v1/whoami', { headers: hdrs() })
+    .then(function (r) {
+      if (r.ok) return r.json();
+      if (r.status === 401) throw new Error('TOKEN_INVALID');
+      throw new Error('HTTP ' + r.status);
+    })
+    .then(function (info) {
+      supOut.textContent = 'Token OK (device "' + info.name + '"). Uploading…';
+      doUploadSecret(f);
+    })
+    .catch(function (e) {
+      if (e.message === 'TOKEN_INVALID') {
+        supOut.textContent = '⚠ Token is invalid — server was restarted. ' +
+          'Re-pair: TV → Settings → Pair This TV → copy 6-digit token → paste in section 2 above.';
+      } else {
+        supOut.textContent = 'Token check failed: ' + e.message;
+      }
+    });
+}
+
+function doUploadSecret(f) {
   const fd = new FormData();
   fd.append('file', f);
   fd.append('title', stitle.value || f.name);
@@ -146,7 +198,6 @@ function uploadSecret() {
   const xhr = new XMLHttpRequest();
   xhr.open('POST', '/api/v1/content/secret/upload');
   xhr.setRequestHeader('Authorization', 'Bearer ' + token);
-  supOut.textContent = 'Starting upload…';
 
   xhr.upload.onprogress = function (e) {
     if (e.lengthComputable) {
@@ -161,20 +212,37 @@ function uploadSecret() {
     if (xhr.status >= 200 && xhr.status < 300) {
       supOut.textContent = 'Uploaded ✓';
       loadLibrary();
+    } else if (xhr.status === 401) {
+      supOut.textContent = '⚠ Token invalid — re-pair TV and paste the new 6-digit token.';
+    } else if (xhr.status === 413) {
+      supOut.textContent = '⚠ File too large (max 500 MB)';
     } else {
-      supOut.textContent = 'Failed: HTTP ' + xhr.status + ' — ' + xhr.responseText.slice(0, 200);
+      supOut.textContent = 'Failed: HTTP ' + xhr.status + ' — ' +
+        xhr.responseText.slice(0, 200);
     }
   };
-  xhr.onerror = function () { supOut.textContent = 'Failed: network error'; };
-  xhr.ontimeout = function () { supOut.textContent = 'Failed: timed out'; };
+
+  xhr.onerror = function () {
+    supOut.textContent = 'Failed: network error';
+  };
+  xhr.ontimeout = function () {
+    supOut.textContent = 'Failed: timed out';
+  };
+
   xhr.timeout = 600000;
   xhr.send(fd);
 }
 
+// ============ LIBRARY ============
 async function loadLibrary() {
   if (!token) { library.innerHTML = 'Set token first'; return; }
   const r = await fetch('/api/v1/content', {headers: hdrs()});
-  if (!r.ok) { library.innerHTML = 'Failed: ' + r.status; return; }
+  if (!r.ok) {
+    library.innerHTML = r.status === 401
+      ? '⚠ Token invalid — re-pair the TV'
+      : 'Failed: ' + r.status;
+    return;
+  }
   const items = await r.json();
   if (!items.length) { library.innerHTML = '<p>No videos on server</p>'; return; }
   library.innerHTML = items.map(v =>
@@ -193,6 +261,7 @@ async function deleteVid(id) {
   loadLibrary();
 }
 
+// ============ REMOTE CONTROL ============
 async function cmd(c, p) {
   const r = await fetch('/api/v1/command', {
     method: 'POST', headers: hdrsJson(),
