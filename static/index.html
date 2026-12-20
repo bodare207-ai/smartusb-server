@@ -84,28 +84,91 @@ async function pair() {
   tok.value = d.token; login();
 }
 
-async function upload() {
+// ============ UPLOAD (with live progress + timeout fix) ============
+function upload() {
   if (!file.files[0]) return alert('Choose a file');
+  if (!token) return alert('Set token first');
+  const f = file.files[0];
   const fd = new FormData();
-  fd.append('file', file.files[0]);
-  fd.append('title', ftitle.value || file.files[0].name);
-  upOut.textContent = 'Uploading…';
-  const r = await fetch('/api/v1/content/upload',
-                        {method: 'POST', headers: hdrs(), body: fd});
-  upOut.textContent = r.ok ? 'Uploaded ✓' : ('Failed: ' + r.status);
-  if (r.ok) loadLibrary();
+  fd.append('file', f);
+  fd.append('title', ftitle.value || f.name);
+
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/v1/content/upload');
+  xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+  upOut.textContent = 'Starting upload…';
+
+  xhr.upload.onprogress = function (e) {
+    if (e.lengthComputable) {
+      const pct = Math.round((e.loaded / e.total) * 100);
+      upOut.textContent = 'Uploading: ' + pct + '%  (' +
+        (e.loaded / 1048576).toFixed(1) + ' / ' +
+        (e.total / 1048576).toFixed(1) + ' MB)';
+    } else {
+      upOut.textContent = 'Uploading: ' + (e.loaded / 1048576).toFixed(1) + ' MB sent';
+    }
+  };
+
+  xhr.upload.onerror = function () {
+    upOut.textContent = 'Upload failed (network). Check internet and try smaller file.';
+  };
+
+  xhr.onload = function () {
+    if (xhr.status >= 200 && xhr.status < 300) {
+      upOut.textContent = 'Uploaded ✓';
+      loadLibrary();
+    } else {
+      upOut.textContent = 'Failed: HTTP ' + xhr.status + ' — ' + xhr.responseText.slice(0, 200);
+    }
+  };
+
+  xhr.onerror = function () {
+    upOut.textContent = 'Failed: network error (server down or connection dropped)';
+  };
+
+  xhr.ontimeout = function () {
+    upOut.textContent = 'Failed: timed out. Try a smaller file or check internet speed.';
+  };
+
+  xhr.timeout = 600000;  // 10 minutes
+  xhr.send(fd);
 }
 
-async function uploadSecret() {
+// ============ SECRET UPLOAD (with live progress + timeout fix) ============
+function uploadSecret() {
   if (!sfile.files[0]) return alert('Choose a file');
+  if (!token) return alert('Set token first');
+  const f = sfile.files[0];
   const fd = new FormData();
-  fd.append('file', sfile.files[0]);
-  fd.append('title', stitle.value || sfile.files[0].name);
-  supOut.textContent = 'Uploading…';
-  const r = await fetch('/api/v1/content/secret/upload',
-                        {method: 'POST', headers: hdrs(), body: fd});
-  supOut.textContent = r.ok ? 'Uploaded ✓' : ('Failed: ' + r.status);
-  if (r.ok) loadLibrary();
+  fd.append('file', f);
+  fd.append('title', stitle.value || f.name);
+
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/v1/content/secret/upload');
+  xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+  supOut.textContent = 'Starting upload…';
+
+  xhr.upload.onprogress = function (e) {
+    if (e.lengthComputable) {
+      const pct = Math.round((e.loaded / e.total) * 100);
+      supOut.textContent = 'Uploading: ' + pct + '%  (' +
+        (e.loaded / 1048576).toFixed(1) + ' / ' +
+        (e.total / 1048576).toFixed(1) + ' MB)';
+    }
+  };
+
+  xhr.onload = function () {
+    if (xhr.status >= 200 && xhr.status < 300) {
+      supOut.textContent = 'Uploaded ✓';
+      loadLibrary();
+    } else {
+      supOut.textContent = 'Failed: HTTP ' + xhr.status + ' — ' + xhr.responseText.slice(0, 200);
+    }
+  };
+  xhr.onerror = function () { supOut.textContent = 'Failed: network error'; };
+  xhr.ontimeout = function () { supOut.textContent = 'Failed: timed out'; };
+  xhr.timeout = 600000;
+  xhr.send(fd);
 }
 
 async function loadLibrary() {
