@@ -1,5 +1,5 @@
 fastapi==0.115.0
 uvicorn[standard]==0.30.0
-sqlalchemy==2.0.30
+sqlalchemy==2.0.45
 python-multipart==0.0.9
 aiofiles==24.1.0
