@@ -1,0 +1,1 @@
+(echo venv/& echo __pycache__/& echo *.pyc& echo *.db& echo staging/& echo .DS_Store) > .gitignore

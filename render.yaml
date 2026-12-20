@@ -1,0 +1,1 @@
+(echo services:& echo   - type: web& echo     name: smartusb-server& echo     env: python& echo     plan: free& echo     buildCommand: pip install -r requirements.txt& echo     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT& echo     healthCheckPath: /health) > render.yaml
