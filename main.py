@@ -1,10 +1,12 @@
-import uuid, aiofiles
+import random
+import uuid
+import aiofiles
 from pathlib import Path
 from fastapi import (FastAPI, UploadFile, File, Form, WebSocket, WebSocketDisconnect,
                      HTTPException, Depends, Header, BackgroundTasks)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
 from database import SessionLocal, VideoItem, Device
 from ws_manager import manager
@@ -18,6 +20,24 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 
 ALLOWED_EXT = {".mp4", ".mkv", ".webm", ".mov", ".avi"}
 MAX_UPLOAD = 500 * 1024 * 1024  # 500 MB
+
+# ---------- token config (6 digits, no 1, 2, or 3) ----------
+TOKEN_ALPHABET = "0456789"
+TOKEN_LENGTH = 6
+
+
+def _generate_token():
+    """Generate a unique 6-digit token using only digits 0, 4, 5, 6, 7, 8, 9."""
+    db = SessionLocal()
+    try:
+        for _ in range(100):
+            token = "".join(random.choice(TOKEN_ALPHABET) for _ in range(TOKEN_LENGTH))
+            exists = db.query(Device).filter(Device.pairing_token == token).first()
+            if not exists:
+                return token
+        raise HTTPException(500, "Could not generate a unique token")
+    finally:
+        db.close()
 
 
 # ------------------------------------------------------------
@@ -38,18 +58,45 @@ def auth_device(authorization: str = Header(None)):
 # ------------------------------------------------------------
 # Models
 # ------------------------------------------------------------
-class PairRequest(BaseModel): name: str
-class PairResponse(BaseModel): device_id: int; token: str
-class YoutubeAdd(BaseModel): url: str; title: str = "YouTube Video"
-class CommandRequest(BaseModel): device_id: int; command: str; payload: dict = {}
+class PairRequest(BaseModel):
+    name: str
+
+
+class PairResponse(BaseModel):
+    device_id: int
+    token: str
+
+
+class YoutubeAdd(BaseModel):
+    url: str
+    title: str = "YouTube Video"
+
+
+class CommandRequest(BaseModel):
+    device_id: int
+    command: str
+    payload: dict = {}
 
 
 # ------------------------------------------------------------
-# Health (public — TV polls this to detect online/offline)
+# Root → dashboard
+# ------------------------------------------------------------
+@app.get("/")
+def root():
+    return RedirectResponse(url="/static/index.html")
+
+
+# ------------------------------------------------------------
+# Health + Whoami
 # ------------------------------------------------------------
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/api/v1/whoami")
+def whoami(device = Depends(auth_device)):
+    return {"device_id": device.id, "name": device.name}
 
 
 # ------------------------------------------------------------
@@ -57,10 +104,13 @@ def health():
 # ------------------------------------------------------------
 @app.post("/api/v1/pair", response_model=PairResponse)
 def pair(req: PairRequest):
+    token = _generate_token()
     db = SessionLocal()
-    token = uuid.uuid4().hex
     d = Device(name=req.name, pairing_token=token)
-    db.add(d); db.commit(); db.refresh(d); db.close()
+    db.add(d)
+    db.commit()
+    db.refresh(d)
+    db.close()
     return PairResponse(device_id=d.id, token=token)
 
 
@@ -101,7 +151,11 @@ async def upload_local(file: UploadFile = File(...), title: str = Form(""),
                   server_staging_path=str(dest),
                   usb_relative_path="any/" + safe,
                   status="READY", order_index=999)
-    db.add(v); db.commit(); db.refresh(v); vid = v.id; db.close()
+    db.add(v)
+    db.commit()
+    db.refresh(v)
+    vid = v.id
+    db.close()
     await manager.broadcast_manifest_update()
     return {"video_id": vid, "status": "READY", "source_type": "LOCAL"}
 
@@ -124,7 +178,11 @@ async def upload_secret(file: UploadFile = File(...), title: str = Form(""),
                   server_staging_path=str(dest),
                   usb_relative_path="files/" + safe,
                   status="READY", order_index=999)
-    db.add(v); db.commit(); db.refresh(v); vid = v.id; db.close()
+    db.add(v)
+    db.commit()
+    db.refresh(v)
+    vid = v.id
+    db.close()
     await manager.broadcast_manifest_update()
     return {"video_id": vid, "status": "READY", "source_type": "SECRET"}
 
@@ -137,7 +195,11 @@ def add_youtube(item: YoutubeAdd, bg: BackgroundTasks, device = Depends(auth_dev
     db = SessionLocal()
     v = VideoItem(title=item.title, source_type="YOUTUBE", source_url=item.url,
                   status="PENDING", order_index=999)
-    db.add(v); db.commit(); db.refresh(v); vid = v.id; db.close()
+    db.add(v)
+    db.commit()
+    db.refresh(v)
+    vid = v.id
+    db.close()
     bg.add_task(_process_youtube, vid, item.url)
     return {"video_id": vid, "status": "PENDING"}
 
@@ -146,7 +208,8 @@ def _process_youtube(vid, url):
     db = SessionLocal()
     v = db.get(VideoItem, vid)
     if not v:
-        db.close(); return
+        db.close()
+        return
     try:
         dest = STAGING / "youtube"
         dest.mkdir(parents=True, exist_ok=True)
@@ -156,8 +219,10 @@ def _process_youtube(vid, url):
         v.usb_relative_path = "youtube/" + f.name
         v.status = "READY"
     except Exception as e:
-        v.status = "ERROR"; v.error_message = str(e)
-    db.commit(); db.close()
+        v.status = "ERROR"
+        v.error_message = str(e)
+    db.commit()
+    db.close()
 
 
 # ------------------------------------------------------------
@@ -189,8 +254,10 @@ async def delete_content(video_id: int, device = Depends(auth_device)):
             Path(v.server_staging_path).unlink(missing_ok=True)
         except Exception:
             pass
-    db.delete(v); db.commit(); db.close()
-    await manager.broadcast_manifest_update()   # NEW — tells TV to sync
+    db.delete(v)
+    db.commit()
+    db.close()
+    await manager.broadcast_manifest_update()
     return {"deleted": True}
 
 
@@ -224,7 +291,8 @@ def manifest(device_id: int = 0, device = Depends(auth_device)):
 @app.get("/api/v1/file/{video_id}")
 def download_file(video_id: int, device = Depends(auth_device)):
     db = SessionLocal()
-    v = db.get(VideoItem, video_id); db.close()
+    v = db.get(VideoItem, video_id)
+    db.close()
     if not v or not v.server_staging_path:
         raise HTTPException(404, "not staged")
     p = Path(v.server_staging_path)
@@ -251,7 +319,8 @@ async def tv_ws(ws: WebSocket, token: str):
     d = db.query(Device).filter(Device.pairing_token == token).first()
     db.close()
     if not d:
-        await ws.close(code=4003); return
+        await ws.close(code=4003)
+        return
     await manager.connect(d.id, ws)
     try:
         while True:
