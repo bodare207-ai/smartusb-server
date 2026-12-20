@@ -1,5 +1,5 @@
-echo fastapi==0.115.0> requirements.txt
-echo uvicorn[standard]==0.30.0>> requirements.txt
-echo sqlalchemy==2.0.30>> requirements.txt
-echo python-multipart==0.0.9>> requirements.txt
-echo aiofiles==24.1.0>> requirements.txt
+fastapi==0.115.0
+uvicorn[standard]==0.30.0
+sqlalchemy==2.0.30
+python-multipart==0.0.9
+aiofiles==24.1.0
