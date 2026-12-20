@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Smart USB TV</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:1000px;margin:2rem auto;padding:0 1rem}
+h3{margin-top:2.5rem;border-bottom:1px solid #ddd;padding-bottom:.5rem}
+pre{background:#f5f5f5;padding:.75rem;border-radius:6px;overflow:auto;font-size:13px}
+input,button{padding:8px 10px;margin:4px 2px;font-size:15px;border-radius:4px;border:1px solid #ccc}
+button{cursor:pointer;background:#06c;color:#fff;border-color:#06c}
+button:hover{background:#08f}
+button.del{background:#c00;border-color:#c00}
+button.del:hover{background:#e00}
+.hint{color:#666;font-size:13px}
+.lib-row{display:flex;justify-content:space-between;align-items:center;
+  padding:8px 12px;background:#f8f8f8;border:1px solid #ddd;border-radius:4px;margin:4px 0}
+.lib-row .meta{flex:1;font-size:14px}
+.tag{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;
+  background:#ccc;color:#000;margin-left:6px}
+.tag.SECRET{background:#600;color:#fff}
+.tag.YOUTUBE{background:#c00;color:#fff}
+.tag.LOCAL{background:#06c;color:#fff}
+</style></head><body>
+
+<h2>Smart USB TV Dashboard</h2>
+
+<h3>1. Pair a TV</h3>
+<input id="pairName" placeholder="TV name" value="MyTV">
+<button onclick="pair()">Pair</button>
+<pre id="pairOut"></pre>
+
+<h3>2. Login token</h3>
+<input id="tok" placeholder="Paste pairing token here" style="width:340px">
+<button onclick="login()">Use</button>
+<span id="authState"></span>
+
+<h3>3. Upload normal video (→ TV main menu)</h3>
+<input type="file" id="file" accept=".mp4,.mkv,.webm,.mov,.avi">
+<input id="ftitle" placeholder="Title (optional)">
+<button onclick="upload()">Upload Normal</button>
+<pre id="upOut"></pre>
+
+<h3>4. Upload SECRET video (→ TV vault, passcode 001)</h3>
+<input type="file" id="sfile" accept=".mp4,.mkv,.webm,.mov,.avi">
+<input id="stitle" placeholder="Title (optional)">
+<button onclick="uploadSecret()">Upload Secret</button>
+<pre id="supOut"></pre>
+
+<h3>5. Content Library (delete from server)</h3>
+<button onclick="loadLibrary()">Refresh</button>
+<div id="library"></div>
+
+<h3>6. Remote control</h3>
+<input id="devId" placeholder="Device ID" size="6">
+<button onclick="cmd('PLAY')">Play</button>
+<button onclick="cmd('PAUSE')">Pause</button>
+<button onclick="cmd('NEXT')">Next</button>
+<pre id="cmdOut"></pre>
+
+<p class="hint">Note: Render free tier wipes DB + staging every ~15 min of inactivity.
+Videos already on the TV keep working; re-upload for server copies.</p>
+
+<script>
+let token = localStorage.getItem('stoken') || '';
+if (token) document.getElementById('tok').value = token;
+
+function hdrs() { return token ? {'Authorization': 'Bearer ' + token} : {}; }
+function hdrsJson() {
+  return Object.assign({'Content-Type': 'application/json'}, hdrs());
+}
+function login() {
+  token = tok.value.trim();
+  localStorage.setItem('stoken', token);
+  authState.textContent = token ? '✓ Token set' : 'No token';
+}
+login();
+
+async function pair() {
+  const r = await fetch('/api/v1/pair', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({name: pairName.value || 'TV'})
+  });
+  const d = await r.json();
+  pairOut.textContent = JSON.stringify(d, null, 2);
+  document.getElementById('devId').value = d.device_id;
+  tok.value = d.token; login();
+}
+
+async function upload() {
+  if (!file.files[0]) return alert('Choose a file');
+  const fd = new FormData();
+  fd.append('file', file.files[0]);
+  fd.append('title', ftitle.value || file.files[0].name);
+  upOut.textContent = 'Uploading…';
+  const r = await fetch('/api/v1/content/upload',
+                        {method: 'POST', headers: hdrs(), body: fd});
+  upOut.textContent = r.ok ? 'Uploaded ✓' : ('Failed: ' + r.status);
+  if (r.ok) loadLibrary();
+}
+
+async function uploadSecret() {
+  if (!sfile.files[0]) return alert('Choose a file');
+  const fd = new FormData();
+  fd.append('file', sfile.files[0]);
+  fd.append('title', stitle.value || sfile.files[0].name);
+  supOut.textContent = 'Uploading…';
+  const r = await fetch('/api/v1/content/secret/upload',
+                        {method: 'POST', headers: hdrs(), body: fd});
+  supOut.textContent = r.ok ? 'Uploaded ✓' : ('Failed: ' + r.status);
+  if (r.ok) loadLibrary();
+}
+
+async function loadLibrary() {
+  if (!token) { library.innerHTML = 'Set token first'; return; }
+  const r = await fetch('/api/v1/content', {headers: hdrs()});
+  if (!r.ok) { library.innerHTML = 'Failed: ' + r.status; return; }
+  const items = await r.json();
+  if (!items.length) { library.innerHTML = '<p>No videos on server</p>'; return; }
+  library.innerHTML = items.map(v =>
+    `<div class="lib-row">
+       <div class="meta">${escapeHtml(v.title)}
+         <span class="tag ${v.sourceType}">${v.sourceType}</span>
+       </div>
+       <button class="del" onclick="deleteVid(${v.id})">Delete</button>
+     </div>`
+  ).join('');
+}
+
+async function deleteVid(id) {
+  if (!confirm('Delete from server? TV copy stays until deleted on TV.')) return;
+  await fetch('/api/v1/content/' + id, {method: 'DELETE', headers: hdrs()});
+  loadLibrary();
+}
+
+async function cmd(c, p) {
+  const r = await fetch('/api/v1/command', {
+    method: 'POST', headers: hdrsJson(),
+    body: JSON.stringify({device_id: +devId.value, command: c, payload: p || {}})
+  });
+  cmdOut.textContent = r.ok ? 'Sent ✓' : ('Failed: ' + r.status);
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, m =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+</script></body></html>
